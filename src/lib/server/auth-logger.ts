@@ -1,6 +1,6 @@
 type AuthLogLevel = 'info' | 'warn' | 'error';
 
-const SENSITIVE_KEY = /(secret|password|hash|credential|token|state|nonce|cookie|authorization|email|clientid|client_id|redirecturi|redirect_uri|url|uri|message|stack)/i;
+const SENSITIVE_KEY = /(secret|password|hash|credential|token|otp|verificationcode|state|nonce|cookie|authorization|email|clientid|client_id|redirecturi|redirect_uri|url|uri|message|stack)/i;
 
 function safeValue(value: unknown): unknown {
   if (typeof value === 'string') {

@@ -132,6 +132,24 @@ export function readSessionSecret(): string | null {
   return getSessionSecretIssue() === null ? sanitizeEnvValue(process.env.SESSION_SECRET) : null;
 }
 
+const LOCAL_DEVELOPMENT_SESSION_SECRET = 'valora-local-development-secret-change-before-production-2026';
+
+/**
+ * Returns the configured signing secret, or a development-only fallback.
+ * Production intentionally throws so sessions and OTP hashes never use a
+ * well-known default.
+ */
+export function readSigningSecret(): string {
+  const configured = readSessionSecret();
+  if (configured) return configured;
+
+  const issue = getSessionSecretIssue();
+  if (isAuthProduction()) {
+    throw new Error(`SESSION_SECRET_${String(issue).toUpperCase().replace(/-/g, '_')}`);
+  }
+  return LOCAL_DEVELOPMENT_SESSION_SECRET;
+}
+
 function inspectUrl(
   raw: string | undefined | null,
   options: UrlParseOptions,

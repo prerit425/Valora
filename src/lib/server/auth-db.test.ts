@@ -62,6 +62,103 @@ describe('local auth repository', () => {
     ).rejects.toThrow('EMAIL_ALREADY_EXISTS');
   });
 
+  it('stores pending OTP registrations with a normalized email and only a code hash', async () => {
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    const resendAvailableAt = Date.now() + 45 * 1000;
+    const otpHash = 'b'.repeat(64);
+
+    await authDb.saveEmailVerificationOtp({
+      email: ' Person@Example.COM ',
+      name: 'Person',
+      passwordHash: 'scrypt$pending$hash',
+      otpHash,
+      expiresAt,
+      resendAvailableAt,
+    });
+
+    const pending = await authDb.findEmailVerificationOtpByEmail('person@example.com');
+    expect(pending).toEqual({
+      email: 'person@example.com',
+      name: 'Person',
+      passwordHash: 'scrypt$pending$hash',
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      resendAvailableAt,
+      createdAt: expect.any(Number),
+    });
+    expect(JSON.stringify(pending)).not.toContain('123456');
+
+    expect(await authDb.incrementEmailVerificationOtpAttempts('PERSON@example.com')).toBe(1);
+    const consumed = await authDb.consumeEmailVerificationOtp('person@example.com', otpHash);
+    expect(consumed?.attempts).toBe(1);
+    expect(await authDb.findEmailVerificationOtpByEmail('person@example.com')).toBeNull();
+  });
+
+  it('rejects consumption of an expired OTP without returning its payload', async () => {
+    const otpHash = 'c'.repeat(64);
+    await authDb.saveEmailVerificationOtp({
+      email: 'expired@example.com',
+      name: 'Expired',
+      passwordHash: 'scrypt$pending$hash',
+      otpHash,
+      expiresAt: Date.now() - 1,
+      resendAvailableAt: Date.now() - 45_000,
+    });
+
+    await expect(
+      authDb.consumeEmailVerificationOtp('expired@example.com', otpHash),
+    ).resolves.toBeNull();
+  });
+
+  it('activates a verified password from a pending OTP registration', async () => {
+    const passwordHash = await hashPassword('new-password-123');
+    const otpHash = 'd'.repeat(64);
+    await authDb.saveEmailVerificationOtp({
+      email: 'new@example.com',
+      name: 'New Person',
+      passwordHash,
+      otpHash,
+      expiresAt: Date.now() + 60_000,
+      resendAvailableAt: Date.now() + 45_000,
+    });
+
+    const pending = await authDb.consumeEmailVerificationOtp('new@example.com', otpHash);
+    expect(pending).not.toBeNull();
+
+    const user = await authDb.activatePasswordUser({
+      email: pending!.email,
+      name: pending!.name,
+      passwordHash: pending!.passwordHash,
+    });
+
+    expect(user.email).toBe('new@example.com');
+    expect(user.name).toBe('New Person');
+    expect(user.passwordHash).toBe(passwordHash);
+    expect(user.authProviders).toEqual(['password']);
+    expect(user.emailVerified).toBe(true);
+    expect(JSON.stringify(publicAuthUser(user))).not.toContain(passwordHash);
+  });
+
+  it('links an OTP-verified password to an existing Google-only account', async () => {
+    const googleUser = await authDb.findOrCreateGoogleUser({
+      email: 'student@college.ac.in',
+      name: 'Student',
+      googleSub: 'google-sub-otp',
+    });
+    const passwordHash = await hashPassword('new-password-123');
+    const linked = await authDb.activatePasswordUser({
+      email: googleUser.email,
+      name: googleUser.name,
+      passwordHash,
+    });
+
+    expect(linked.id).toBe(googleUser.id);
+    expect(linked.authProviders).toEqual(['google', 'password']);
+    expect(linked.passwordHash).toBe(passwordHash);
+    expect(linked.emailVerified).toBe(true);
+  });
+
   it('links a verified password to an existing Google-only account', async () => {
     const googleUser = await authDb.findOrCreateGoogleUser({
       email: 'Student@College.ac.in',

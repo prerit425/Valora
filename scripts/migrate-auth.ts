@@ -69,6 +69,14 @@ async function main() {
         { expiresAt: 1 },
         { expireAfterSeconds: 0, name: 'ttl_pending_registrations_expires_at' },
       ),
+      database.collection('email_verification_otps').createIndex(
+        { email: 1 },
+        { unique: true, name: 'uniq_email_verification_otps_email' },
+      ),
+      database.collection('email_verification_otps').createIndex(
+        { expiresAt: 1 },
+        { expireAfterSeconds: 0, name: 'ttl_email_verification_otps_expires_at' },
+      ),
       database.collection('login_attempts').createIndex(
         { attemptKey: 1, attemptedAt: 1 },
         { name: 'idx_login_attempt_key_time' },

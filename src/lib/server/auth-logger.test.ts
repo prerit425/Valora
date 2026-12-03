@@ -14,6 +14,8 @@ describe('logAuthEvent', () => {
       passwordHash,
       password: 'hunter2',
       email: 'student@college.ac.in',
+      otp: '123456',
+      otpHash: 'a'.repeat(64),
       reason: 'invalid_password',
     });
 
@@ -23,5 +25,7 @@ describe('logAuthEvent', () => {
     expect(String(output)).not.toContain(passwordHash);
     expect(String(output)).not.toContain('hunter2');
     expect(String(output)).not.toContain('student@college.ac.in');
+    expect(String(output)).not.toContain('123456');
+    expect(String(output)).not.toContain('a'.repeat(64));
   });
 });

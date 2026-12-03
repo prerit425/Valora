@@ -7,6 +7,7 @@ import {
   normalizeAuthProviders,
   type AuthProvider,
   type AuthUser,
+  type EmailVerificationOtpRecord,
 } from './auth-db-types';
 
 interface UserRow {
@@ -26,6 +27,17 @@ interface PendingRegistrationRow {
   email: string;
   name: string;
   expires_at: number;
+}
+
+interface EmailVerificationOtpRow {
+  email: string;
+  name: string;
+  password_hash: string;
+  otp_hash: string;
+  expires_at: number;
+  attempts: number;
+  resend_available_at: number;
+  created_at: number;
 }
 
 const databasePath = process.env.VALORA_DATABASE_PATH
@@ -66,6 +78,20 @@ database.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_pending_registration_token
     ON pending_registrations(token_hash);
+
+  CREATE TABLE IF NOT EXISTS email_verification_otps (
+    email TEXT PRIMARY KEY COLLATE NOCASE,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    otp_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    resend_available_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_email_verification_otp_expires
+    ON email_verification_otps(expires_at);
 
   CREATE TABLE IF NOT EXISTS login_attempts (
     attempt_key TEXT NOT NULL,
@@ -278,6 +304,156 @@ export function consumeVerificationToken(tokenHash: string, passwordHash: string
   }
 }
 
+
+function mapEmailVerificationOtp(
+  row: EmailVerificationOtpRow | undefined,
+): EmailVerificationOtpRecord | null {
+  if (!row) return null;
+  return {
+    email: row.email,
+    name: row.name,
+    passwordHash: row.password_hash,
+    otpHash: row.otp_hash,
+    expiresAt: Number(row.expires_at),
+    attempts: Number(row.attempts),
+    resendAvailableAt: Number(row.resend_available_at),
+    createdAt: Number(row.created_at),
+  };
+}
+
+export function findEmailVerificationOtpByEmail(
+  email: string,
+): EmailVerificationOtpRecord | null {
+  const row = database
+    .prepare('SELECT * FROM email_verification_otps WHERE email = ?')
+    .get(email.trim().toLowerCase()) as unknown as EmailVerificationOtpRow | undefined;
+  return mapEmailVerificationOtp(row);
+}
+
+export function saveEmailVerificationOtp(input: {
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  expiresAt: number;
+  resendAvailableAt: number;
+}): void {
+  database
+    .prepare(
+      `INSERT INTO email_verification_otps
+         (email, name, password_hash, otp_hash, expires_at, attempts, resend_available_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(email) DO UPDATE SET
+         name = excluded.name,
+         password_hash = excluded.password_hash,
+         otp_hash = excluded.otp_hash,
+         expires_at = excluded.expires_at,
+         attempts = 0,
+         resend_available_at = excluded.resend_available_at`,
+    )
+    .run(
+      input.email.trim().toLowerCase(),
+      input.name,
+      input.passwordHash,
+      input.otpHash,
+      input.expiresAt,
+      input.resendAvailableAt,
+      Date.now(),
+    );
+}
+
+export function deleteEmailVerificationOtp(email: string): void {
+  database
+    .prepare('DELETE FROM email_verification_otps WHERE email = ?')
+    .run(email.trim().toLowerCase());
+}
+
+export function incrementEmailVerificationOtpAttempts(email: string): number {
+  const normalizedEmail = email.trim().toLowerCase();
+  database
+    .prepare('UPDATE email_verification_otps SET attempts = attempts + 1 WHERE email = ?')
+    .run(normalizedEmail);
+  const row = database
+    .prepare('SELECT attempts FROM email_verification_otps WHERE email = ?')
+    .get(normalizedEmail) as unknown as { attempts: number } | undefined;
+  return row ? Number(row.attempts) : 0;
+}
+
+export function consumeEmailVerificationOtp(
+  email: string,
+  otpHash: string,
+): EmailVerificationOtpRecord | null {
+  const normalizedEmail = email.trim().toLowerCase();
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const row = database
+      .prepare(
+        `SELECT * FROM email_verification_otps
+         WHERE email = ? AND otp_hash = ? AND expires_at > ? AND attempts < 5`,
+      )
+      .get(normalizedEmail, otpHash, Date.now()) as unknown as EmailVerificationOtpRow | undefined;
+
+    if (!row) {
+      database.exec('COMMIT');
+      return null;
+    }
+
+    database
+      .prepare('DELETE FROM email_verification_otps WHERE email = ?')
+      .run(normalizedEmail);
+    database.exec('COMMIT');
+    return mapEmailVerificationOtp(row);
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+/**
+ * Creates a verified password account, or links a verified password to an
+ * existing Google-only account after the OTP has proven email ownership.
+ */
+export function activatePasswordUser(input: {
+  email: string;
+  name: string;
+  passwordHash: string;
+}): AuthUser {
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = findUserByEmail(input.email);
+    if (existing) {
+      if (existing.passwordHash) throw new Error('EMAIL_ALREADY_EXISTS');
+
+      const now = Date.now();
+      const providers = normalizeAuthProviders({
+        providers: existing.authProviders,
+        passwordHash: input.passwordHash,
+        googleSub: existing.googleSub,
+      });
+      database
+        .prepare(
+          `UPDATE users
+           SET password_hash = ?,
+               email_verified = 1,
+               email_verified_at = COALESCE(email_verified_at, ?),
+               auth_providers = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(input.passwordHash, now, JSON.stringify(providers), now, existing.id);
+      const updated = findUserById(existing.id)!;
+      database.exec('COMMIT');
+      return updated;
+    }
+
+    const created = insertPasswordUser({ ...input, errorCode: 'EMAIL_ALREADY_EXISTS' });
+    database.exec('COMMIT');
+    return created;
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 export function countRecentLoginAttempts(attemptKey: string, since: number): number {
   const row = database

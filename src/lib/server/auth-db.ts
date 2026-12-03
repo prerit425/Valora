@@ -4,8 +4,9 @@ import {
   normalizeAuthProviders,
   type AuthProvider,
   type AuthUser,
+  type EmailVerificationOtpRecord,
 } from './auth-db-types';
-export type { AuthUser } from './auth-db-types';
+export type { AuthUser, EmailVerificationOtpRecord } from './auth-db-types';
 
 interface UserDocument extends Document {
   _id: string;
@@ -27,6 +28,18 @@ interface PendingRegistrationDocument extends Document {
   expiresAt: Date;
   createdAt: number;
   lastSentAt?: number;
+}
+
+interface EmailVerificationOtpDocument extends Document {
+  _id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  expiresAt: Date;
+  attempts: number;
+  resendAvailableAt: number;
+  createdAt: number;
 }
 
 interface LoginAttemptDocument extends Document {
@@ -118,6 +131,7 @@ async function getCollections() {
   return {
     users: database.collection<UserDocument>('users'),
     pendingRegistrations: database.collection<PendingRegistrationDocument>('pending_registrations'),
+    emailVerificationOtps: database.collection<EmailVerificationOtpDocument>('email_verification_otps'),
     loginAttempts: database.collection<LoginAttemptDocument>('login_attempts'),
   };
 }
@@ -308,6 +322,155 @@ export async function consumeVerificationToken(
     const concurrentUser = await users.findOne({ email: pending.email });
     if (!concurrentUser) throw error;
     return finishEmailVerification(users, concurrentUser, passwordHash, now);
+  }
+}
+
+function mapEmailVerificationOtp(
+  document: EmailVerificationOtpDocument | null | undefined,
+): EmailVerificationOtpRecord | null {
+  if (!document) return null;
+  return {
+    email: document.email,
+    name: document.name,
+    passwordHash: document.passwordHash,
+    otpHash: document.otpHash,
+    expiresAt:
+      document.expiresAt instanceof Date
+        ? document.expiresAt.getTime()
+        : Number(document.expiresAt),
+    attempts: Number(document.attempts ?? 0),
+    resendAvailableAt: Number(document.resendAvailableAt ?? 0),
+    createdAt: Number(document.createdAt),
+  };
+}
+
+export async function findEmailVerificationOtpByEmail(
+  email: string,
+): Promise<EmailVerificationOtpRecord | null> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.findEmailVerificationOtpByEmail(email));
+  }
+  const { emailVerificationOtps } = await getCollections();
+  return mapEmailVerificationOtp(
+    await emailVerificationOtps.findOne({ email: email.trim().toLowerCase() }),
+  );
+}
+
+export async function saveEmailVerificationOtp(input: {
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  expiresAt: number;
+  resendAvailableAt: number;
+}): Promise<void> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.saveEmailVerificationOtp(input));
+  }
+
+  const { emailVerificationOtps } = await getCollections();
+  const email = input.email.trim().toLowerCase();
+  await emailVerificationOtps.updateOne(
+    { email },
+    {
+      $set: {
+        email,
+        name: input.name,
+        passwordHash: input.passwordHash,
+        otpHash: input.otpHash,
+        expiresAt: new Date(input.expiresAt),
+        attempts: 0,
+        resendAvailableAt: input.resendAvailableAt,
+      },
+      $setOnInsert: { createdAt: Date.now() },
+    },
+    { upsert: true },
+  );
+}
+
+export async function deleteEmailVerificationOtp(email: string): Promise<void> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.deleteEmailVerificationOtp(email));
+  }
+  const { emailVerificationOtps } = await getCollections();
+  await emailVerificationOtps.deleteOne({ email: email.trim().toLowerCase() });
+}
+
+export async function incrementEmailVerificationOtpAttempts(email: string): Promise<number> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.incrementEmailVerificationOtpAttempts(email));
+  }
+  const { emailVerificationOtps } = await getCollections();
+  const updated = await emailVerificationOtps.findOneAndUpdate(
+    { email: email.trim().toLowerCase() },
+    { $inc: { attempts: 1 } },
+    { returnDocument: 'after' },
+  );
+  return updated ? Number(updated.attempts) : 0;
+}
+
+export async function consumeEmailVerificationOtp(
+  email: string,
+  otpHash: string,
+): Promise<EmailVerificationOtpRecord | null> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.consumeEmailVerificationOtp(email, otpHash));
+  }
+  const { emailVerificationOtps } = await getCollections();
+  const consumed = await emailVerificationOtps.findOneAndDelete({
+    email: email.trim().toLowerCase(),
+    otpHash,
+    expiresAt: { $gt: new Date() },
+    attempts: { $lt: 5 },
+  });
+  return mapEmailVerificationOtp(consumed);
+}
+
+/**
+ * Creates a verified password account, or links a verified password to an
+ * existing Google-only account after the OTP has proven email ownership.
+ */
+export async function activatePasswordUser(input: {
+  email: string;
+  name: string;
+  passwordHash: string;
+}): Promise<AuthUser> {
+  if (!shouldUseMongoDB()) {
+    return withLocalDatabase((database) => database.activatePasswordUser(input));
+  }
+
+  const { users } = await getCollections();
+  const email = input.email.trim().toLowerCase();
+  const now = Date.now();
+  const existing = await users.findOne({ email });
+
+  if (existing) {
+    if (existing.passwordHash) throw new Error('EMAIL_ALREADY_EXISTS');
+    return finishEmailVerification(users, existing, input.passwordHash, now);
+  }
+
+  const newUser: UserDocument = {
+    _id: randomUUID(),
+    email,
+    name: input.name,
+    passwordHash: input.passwordHash,
+    googleSub: null,
+    authProviders: ['password'],
+    emailVerified: true,
+    emailVerifiedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await users.insertOne(newUser);
+    return mapUser(newUser)!;
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error;
+    const concurrentUser = await users.findOne({ email });
+    if (!concurrentUser) throw error;
+    if (concurrentUser.passwordHash) throw new Error('EMAIL_ALREADY_EXISTS');
+    return finishEmailVerification(users, concurrentUser, input.passwordHash, now);
   }
 }
 

@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual, createHash } from 'node:crypt
 import { cookies } from 'next/headers';
 import { connection } from 'next/server';
 import { findUserById, type AuthUser } from './auth-db';
-import { getSessionSecretIssue, isAuthProduction, readSessionSecret } from './auth-config';
+import { readSigningSecret } from './auth-config';
 import type { SessionUser } from '../types/auth';
 
 export { hashPassword, verifyPassword, DUMMY_PASSWORD_HASH } from './password';
@@ -19,14 +19,7 @@ interface SessionPayload extends SessionUser {
 }
 
 function getSessionSecret(): string {
-  const configured = readSessionSecret();
-  if (configured) return configured;
-
-  const issue = getSessionSecretIssue();
-  if (isAuthProduction()) {
-    throw new Error(`SESSION_SECRET_${String(issue).toUpperCase().replace(/-/g, '_')}`);
-  }
-  return 'valora-local-development-secret-change-before-production-2026';
+  return readSigningSecret();
 }
 
 function base64Url(value: string | Buffer): string {

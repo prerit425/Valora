@@ -42,6 +42,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   'EMAIL_NOT_VERIFIED': 'Verify your email address before signing in.',
   'EMAIL_DELIVERY_FAILED': 'We could not send the verification email. Please try again.',
   'EMAIL_NOT_CONFIGURED': 'Email verification is not configured on this server yet.',
+  'OTP_NOT_FOUND': 'No pending verification was found for this email. Create your account again to receive a code.',
+  'OTP_EXPIRED': 'This verification code has expired or was already used. Request a new code.',
+  'OTP_RATE_LIMITED': 'Please wait for the countdown before requesting another code.',
+  'OTP_ATTEMPTS_EXCEEDED': 'Too many incorrect codes. Request a new code and try again.',
+  'INVALID_OTP': 'Enter the 6-digit code from your email.',
   'VERIFICATION_RATE_LIMITED': 'A verification email was sent recently. Check your inbox and spam folder, or wait one minute.',
   'GOOGLE_LINK_REQUIRES_EMAIL': 'This account uses Google sign-in. Continue with Google, or contact the site owner to enable email verification for password access.',
   'GOOGLE_LINK_VERIFICATION_SENT': 'An account already exists with this email via Google. Use the verification link we sent to add a password securely.',
@@ -84,6 +89,13 @@ export function AuthScreen({
   const [verificationPending, setVerificationPending] = useState(
     Boolean(initialError && RESEND_CODES.has(initialError)),
   );
+  const [otpStep, setOtpStep] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [resendAvailableAt, setResendAvailableAt] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
+  const resendSeconds = Math.max(0, Math.ceil((resendAvailableAt - clock) / 1000));
 
   useEffect(() => {
     let active = true;
@@ -109,12 +121,32 @@ export function AuthScreen({
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!otpStep) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [otpStep, resendAvailableAt]);
+
   function switchMode(nextMode: AuthMode) {
     setMode(nextMode);
     setPassword('');
     setFieldErrors({});
     setNotice(null);
     setVerificationPending(false);
+    setOtpStep(false);
+    setPendingEmail('');
+    setOtp('');
+    setOtpError('');
+    setResendAvailableAt(0);
+  }
+
+  function changeEmail() {
+    setOtpStep(false);
+    setPendingEmail('');
+    setOtp('');
+    setOtpError('');
+    setResendAvailableAt(0);
+    setNotice(null);
   }
 
   function validate(): boolean {
@@ -156,8 +188,27 @@ export function AuthScreen({
         message?: string;
         error?: string;
         code?: string;
+        email?: string;
         requiresVerification?: boolean;
+        requiresOtp?: boolean;
+        resendAfterSeconds?: number;
       };
+
+      if (result.requiresOtp) {
+        const targetEmail = result.email ?? email.trim().toLowerCase();
+        setEmail(targetEmail);
+        setPendingEmail(targetEmail);
+        setOtp('');
+        setOtpError('');
+        setOtpStep(true);
+        setResendAvailableAt(Date.now() + (result.resendAfterSeconds ?? 45) * 1000);
+        setClock(Date.now());
+        setNotice({
+          kind: 'success',
+          message: result.message ?? `We sent a 6-digit verification code to ${targetEmail}.`,
+        });
+        return;
+      }
 
       if (result.requiresVerification) {
         setVerificationPending(true);
@@ -183,6 +234,99 @@ export function AuthScreen({
       setNotice({ kind: 'error', message: 'Unable to reach VALORA. Check your connection and try again.' });
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function verifyOtp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const code = otp.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setOtpError('Enter all 6 digits from your email.');
+      return;
+    }
+
+    setBusy(true);
+    setNotice(null);
+    setOtpError('');
+
+    try {
+      const response = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: pendingEmail, otp: code }),
+      });
+      const result = (await response.json()) as {
+        message?: string;
+        error?: string;
+        code?: string;
+        attemptsRemaining?: number;
+      };
+
+      if (!response.ok) {
+        const fallback = result.code && ERROR_MESSAGES[result.code]
+          ? ERROR_MESSAGES[result.code]
+          : result.error ?? 'We could not verify that code. Please try again.';
+        setNotice({
+          kind: 'error',
+          message: result.code === 'INVALID_OTP' && result.error ? result.error : fallback,
+        });
+        return;
+      }
+
+      router.replace(destination);
+      router.refresh();
+    } catch {
+      setNotice({ kind: 'error', message: 'Unable to reach VALORA. Check your connection and try again.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resendOtp() {
+    if (resendSeconds > 0) return;
+
+    setResending(true);
+    setNotice(null);
+    setOtpError('');
+
+    try {
+      const response = await fetch('/api/auth/resend-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: pendingEmail }),
+      });
+      const result = (await response.json()) as {
+        message?: string;
+        error?: string;
+        code?: string;
+        resendAfterSeconds?: number;
+      };
+
+      if (!response.ok) {
+        if (result.resendAfterSeconds) {
+          setResendAvailableAt(Date.now() + result.resendAfterSeconds * 1000);
+          setClock(Date.now());
+        }
+        setNotice({
+          kind: 'error',
+          message: result.code && ERROR_MESSAGES[result.code]
+            ? ERROR_MESSAGES[result.code]
+            : result.error ?? 'We could not send another verification code.',
+        });
+        return;
+      }
+
+      setOtp('');
+      setResendAvailableAt(Date.now() + (result.resendAfterSeconds ?? 45) * 1000);
+      setClock(Date.now());
+      setNotice({
+        kind: 'success',
+        message: result.message ?? `We sent a new 6-digit verification code to ${pendingEmail}.`,
+      });
+    } catch {
+      setNotice({ kind: 'error', message: 'Unable to reach VALORA. Please try again.' });
+    } finally {
+      setResending(false);
     }
   }
 
@@ -268,18 +412,21 @@ export function AuthScreen({
 
           <div className="mb-8">
             <p className="font-brand text-[11px] font-bold uppercase tracking-[0.22em] text-psych">
-              {mode === 'login' ? 'Welcome back' : 'Start your journey'}
+              {otpStep ? 'One last step' : mode === 'login' ? 'Welcome back' : 'Start your journey'}
             </p>
             <h1 className="font-display mt-3 text-3xl font-semibold tracking-tight">
-              {mode === 'login' ? 'Sign in to VALORA' : 'Create your account'}
+              {otpStep ? 'Verify your email' : mode === 'login' ? 'Sign in to VALORA' : 'Create your account'}
             </h1>
             <p className="mt-2 text-sm leading-6 text-muted">
-              {mode === 'login'
-                ? 'Continue exploring your map of knowledge.'
-                : 'Use any email address. Your account is ready as soon as you sign up.'}
+              {otpStep
+                ? 'Enter the 6-digit code we sent to your inbox to activate your account.'
+                : mode === 'login'
+                  ? 'Continue exploring your map of knowledge.'
+                  : 'Create an account with a 6-digit code sent to your email.'}
             </p>
           </div>
 
+          {!otpStep && (<>
           {googleEnabled ? (
             <a
               href={googleHref}
@@ -340,7 +487,93 @@ export function AuthScreen({
               Create account
             </button>
           </div>
+          </>)}
 
+          {otpStep ? (
+            <form onSubmit={verifyOtp} className="space-y-4" noValidate>
+              <div className="rounded-2xl border border-line bg-canvas/60 p-5 text-center">
+                <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-psych/10 text-psych">
+                  <ShieldCheck className="h-5 w-5" aria-hidden />
+                </span>
+                <p className="mt-3 text-xs font-medium text-muted">We sent a code to</p>
+                <p className="mt-1 break-all text-sm font-semibold text-ink">{pendingEmail}</p>
+                <p className="mt-2 text-xs leading-5 text-muted">Enter the 6-digit code below. It expires in 10 minutes.</p>
+              </div>
+
+              <label htmlFor="auth-otp" className="block">
+                <span className="mb-2 block text-xs font-medium text-muted">Verification code</span>
+                <input
+                  id="auth-otp"
+                  value={otp}
+                  onChange={(event) => {
+                    setOtp(event.target.value.replace(/\D/g, '').slice(0, 6));
+                    setOtpError('');
+                  }}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  disabled={busy}
+                  aria-invalid={Boolean(otpError)}
+                  aria-describedby={otpError ? 'auth-otp-error' : undefined}
+                  placeholder="000000"
+                  className="h-14 w-full rounded-xl border border-line bg-canvas px-4 text-center text-2xl font-semibold tracking-[0.5em] outline-none transition-colors placeholder:text-muted/40 focus:border-psych disabled:opacity-60"
+                />
+                {otpError && (
+                  <span id="auth-otp-error" className="mt-1 block text-xs text-rose-200">{otpError}</span>
+                )}
+              </label>
+
+              {notice && (
+                <div
+                  role={notice.kind === 'error' ? 'alert' : 'status'}
+                  aria-live={notice.kind === 'error' ? 'assertive' : 'polite'}
+                  className={`rounded-xl border px-4 py-3 text-xs leading-5 ${notice.kind === 'error' ? 'border-rose-400/25 bg-rose-400/5 text-rose-200' : 'border-emerald-400/25 bg-emerald-400/5 text-emerald-200'}`}
+                >
+                  <div className="flex items-start gap-2">
+                    {notice.kind === 'success' && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />}
+                    <span>{notice.message}</span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-psych px-4 text-sm font-semibold text-canvas transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> : null}
+                {busy ? 'Verifying…' : 'Verify & Continue'}
+                {!busy && <ArrowRight className="h-4 w-4" aria-hidden />}
+              </button>
+
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={resendOtp}
+                  disabled={resending || busy || resendSeconds > 0}
+                  className="inline-flex min-h-[44px] items-center px-1 font-semibold text-psych underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+                >
+                  {resending
+                    ? 'Sending…'
+                    : resendSeconds > 0
+                      ? `Resend Code in ${resendSeconds}s`
+                      : 'Resend Code'}
+                </button>
+                <span className="text-muted" aria-hidden>·</span>
+                <button
+                  type="button"
+                  onClick={changeEmail}
+                  disabled={busy}
+                  className="inline-flex min-h-[44px] items-center px-1 font-medium text-muted underline-offset-4 hover:text-ink hover:underline disabled:opacity-50"
+                >
+                  Change Email
+                </button>
+              </div>
+            </form>
+          ) : (
           <form onSubmit={submit} className="space-y-4" noValidate>
             {mode === 'register' && (
               <label htmlFor="auth-name" className="block">
@@ -442,11 +675,14 @@ export function AuthScreen({
               {!busy && <ArrowRight className="h-4 w-4" aria-hidden />}
             </button>
           </form>
+          )}
 
           <p className="mt-7 text-center text-[11px] leading-5 text-muted">
-            {mode === 'register'
-              ? 'Passwords are hashed with scrypt. Use personal, college, work, or custom-domain email addresses.'
-              : 'Your learning progress remains stored locally in this browser.'}
+            {otpStep
+              ? 'The code expires in 10 minutes. If it does not arrive, check spam or resend after the countdown.'
+              : mode === 'register'
+                ? 'Passwords are scrypt-hashed and email ownership is confirmed before an account is created.'
+                : 'Your learning progress remains stored locally in this browser.'}
           </p>
         </section>
       </div>

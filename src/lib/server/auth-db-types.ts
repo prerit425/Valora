@@ -13,6 +13,17 @@ export interface AuthUser {
   updatedAt: number;
 }
 
+export interface EmailVerificationOtpRecord {
+  email: string;
+  name: string;
+  passwordHash: string;
+  otpHash: string;
+  expiresAt: number;
+  attempts: number;
+  resendAvailableAt: number;
+  createdAt: number;
+}
+
 const PROVIDER_ORDER: AuthProvider[] = ['google', 'password'];
 
 /**

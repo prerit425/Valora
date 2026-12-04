@@ -44,11 +44,24 @@ export function SearchBar({ onPick, onSurprise }: Props) {
     setFocused(false);
   }, [clearBlurTimer, onSurprise]);
 
+  const submitSearch = useCallback(() => {
+    const match = results[0] ?? fallback[0];
+    if (match) pick(match);
+  }, [fallback, pick, results]);
+
   return (
     <div className="relative z-30 w-full max-w-2xl">
       <div className="valora-glass flex flex-col gap-2 rounded-2xl px-3 py-3 shadow-2xl shadow-black/30 sm:flex-row sm:items-center sm:gap-3 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <Search className="text-muted h-5 w-5 shrink-0" aria-hidden />
+          <button
+            type="button"
+            onClick={submitSearch}
+            disabled={!query.trim() || (results.length === 0 && fallback.length === 0)}
+            aria-label="Search"
+            className="valora-focus-ring text-muted hover:text-ink flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Search className="h-5 w-5" aria-hidden />
+          </button>
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -65,11 +78,8 @@ export function SearchBar({ onPick, onSurprise }: Props) {
             }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
-                const match = results[0] ?? fallback[0];
-                if (match) {
-                  event.preventDefault();
-                  pick(match);
-                }
+                event.preventDefault();
+                submitSearch();
               }
               if (event.key === 'Escape') {
                 clearBlurTimer();

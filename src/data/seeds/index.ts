@@ -196,17 +196,36 @@ export const SEARCH_INDEX: SearchEntry[] = Array.from(searchIndexMap.values());
 
 export function findConcepts(query: string, limit = 8): SearchEntry[] {
   const normalized = normalizeTitle(query);
-  if (!normalized) return [];
+  if (!normalized || limit <= 0) return [];
 
+  const terms = normalized.split(' ').filter(Boolean);
   const scored = SEARCH_INDEX.map((entry) => {
     const title = normalizeTitle(entry.title);
     const pillar = normalizeTitle(entry.pillar);
+    const stream = normalizeTitle(entry.stream);
+    const summary = normalizeTitle(entry.summary);
+    const fields = [title, pillar, stream, summary];
+    const titleTerms = title.split(' ');
+    const titleMatches = terms.filter((term) =>
+      titleTerms.some((word) => word.includes(term)),
+    ).length;
+    const matchedTerms = terms.filter((term) =>
+      fields.some((field) => field.split(' ').some((word) => word.includes(term))),
+    ).length;
+
     let score = 0;
-    if (title === normalized) score = 100;
-    else if (title.startsWith(normalized)) score = 70;
-    else if (title.includes(normalized)) score = 45;
-    else if (pillar.includes(normalized)) score = 20;
-    else if (normalizeTitle(entry.summary).includes(normalized)) score = 10;
+    if (title === normalized) score = 140;
+    else if (title.startsWith(normalized)) score = 120;
+    else if (title.includes(normalized)) score = 105;
+    else if (titleMatches === terms.length) score = 90 + titleMatches;
+    else if (matchedTerms === terms.length) {
+      score = 65 + titleMatches * 8;
+      if (stream.includes(normalized)) score += 15;
+      if (pillar.includes(normalized)) score += 8;
+    } else if (matchedTerms > 0) {
+      score = 10 + matchedTerms * 5 + titleMatches * 3;
+    }
+
     return { entry, score };
   })
     .filter((item) => item.score > 0)
@@ -220,7 +239,9 @@ export function closestMatches(query: string, limit = 3): SearchEntry[] {
   if (words.length === 0) return SEARCH_INDEX.slice(0, limit);
 
   return SEARCH_INDEX.map((entry) => {
-    const haystack = normalizeTitle(`${entry.title} ${entry.pillar} ${entry.summary}`);
+    const haystack = normalizeTitle(
+      `${entry.title} ${entry.pillar} ${entry.stream} ${entry.summary}`,
+    );
     const overlap = words.filter((word) => haystack.includes(word)).length;
     return { entry, overlap };
   })

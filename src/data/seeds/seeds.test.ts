@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalizeId, getSeedPack, normalizeTitle, resolveTopic } from './index';
+import {
+  canonicalizeId,
+  closestMatches,
+  findConcepts,
+  getSeedPack,
+  normalizeTitle,
+  resolveTopic,
+} from './index';
 
 describe('resolveTopic', () => {
   it('returns the requested node when it exists in the target pack', () => {
@@ -46,5 +53,25 @@ describe('resolveTopic', () => {
     expect(canonicalizeId('industrial-revolution', { stream: 'history', mode: 'deep-dive' })).toBe(
       'history:industrial-revolution',
     );
+  });
+});
+
+
+describe('concept search', () => {
+  it('matches normalized phrases and query terms in any order', () => {
+    expect(findConcepts('scientific method')[0]?.id).toBe('science:scientific-method');
+    expect(
+      findConcepts('method scientific').some((entry) => entry.id === 'science:scientific-method'),
+    ).toBe(true);
+  });
+
+  it('includes stream names in direct and fallback search', () => {
+    expect(findConcepts('history').some((entry) => entry.stream === 'history')).toBe(true);
+    expect(closestMatches('technology').some((entry) => entry.stream === 'technology')).toBe(true);
+  });
+
+  it('returns no direct results for an empty query or non-positive limit', () => {
+    expect(findConcepts('   ')).toEqual([]);
+    expect(findConcepts('science', 0)).toEqual([]);
   });
 });

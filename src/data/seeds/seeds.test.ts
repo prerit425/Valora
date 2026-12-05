@@ -74,4 +74,29 @@ describe('concept search', () => {
     expect(findConcepts('   ')).toEqual([]);
     expect(findConcepts('science', 0)).toEqual([]);
   });
+
+  it('does not match short terms inside unrelated words', () => {
+    const warIds = findConcepts('war', 20).map((entry) => entry.id);
+    expect(warIds).toContain('history:world-war-ii');
+    expect(warIds).not.toContain('technology:software-architecture');
+
+    const aiIds = findConcepts('ai', 20).map((entry) => entry.id);
+    expect(aiIds).toContain('technology:ai-alignment');
+    expect(aiIds).not.toContain('technology:blockchain');
+    expect(aiIds).not.toContain('psychology:brain-structures');
+  });
+
+  it('ranks exact title matches above partial ones', () => {
+    expect(findConcepts('world war').slice(0, 2).map((entry) => entry.id)).toEqual([
+      'history:world-war-i',
+      'history:world-war-ii',
+    ]);
+    expect(findConcepts('art')[0]?.id).toBe('history:art-and-patronage');
+  });
+
+  it('keeps fallback suggestions on word boundaries', () => {
+    const ids = closestMatches('war', 20).map((entry) => entry.id);
+    expect(ids).toContain('history:cold-war');
+    expect(ids).not.toContain('technology:software-architecture');
+  });
 });
